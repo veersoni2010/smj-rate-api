@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: smj-rate-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PREMIUM_GOLD
+        value: "3200"
+      - key: PREMIUM_SILVER
+        value: "3350"
+      - key: PREMIUM_JEWELLERY
+        value: "470"
+      - key: PREMIUM_JEWELLERY18
+        value: "630"
+      - key: INDIANAPI_KEY
+        sync: false
+      - key: PREMIUM_PIN
+        sync: false
