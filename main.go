@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -161,10 +162,19 @@ func getFX() (float64, error) {
 // yahooQuote: live price + day change % from Yahoo chart meta.
 // Change %: regularMarketChangePercent first (always present), else
 // computed vs previousClose/chartPreviousClose, else vs prior daily close.
+const browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+
 func yahooQuote(sym string) (price float64, chgPct, high, low *float64) {
-	d, e := fetchJSON("https://query1.finance.yahoo.com/v8/finance/chart/"+url.PathEscape(sym)+"?interval=1d&range=5d", nil)
+	var d interface{}
+	var e error
+	for _, host := range []string{"query1", "query2"} {
+		d, e = fetchJSON("https://"+host+".finance.yahoo.com/v8/finance/chart/"+url.PathEscape(sym)+"?interval=1d&range=5d", map[string]string{"User-Agent": browserUA})
+		if e == nil {
+			break
+		}
+		fmt.Println("[yahoo]", host, sym, "failed:", e)
+	}
 	if e != nil {
-		fmt.Println("[yahoo]", sym, "failed:", e)
 		return 0, nil, nil, nil
 	}
 	r := arr(obj(obj(d)["chart"])["result"])
@@ -211,12 +221,83 @@ func yahooQuote(sym string) (price float64, chgPct, high, low *float64) {
 	return price, chgPct, high, low
 }
 
-// getTicker: Sensex/Nifty/Crude/BTC for TV ticker. Failures -> nil field.
+// stooqQuote: free CSV fallback. chg vs open (daily bar).
+func stooqQuote(syms []string) (float64, *float64) {
+	for _, sym := range syms {
+		req, _ := http.NewRequest("GET", "https://stooq.com/q/l/?s="+url.QueryEscape(sym)+"&f=sd2t2ohlcv&h&e=csv", nil)
+		req.Header.Set("User-Agent", browserUA)
+		res, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<16))
+		res.Body.Close()
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) < 2 {
+			continue
+		}
+		f := strings.Split(strings.TrimSpace(lines[1]), ",")
+		if len(f) < 7 {
+			continue
+		}
+		open, _ := strconv.ParseFloat(f[3], 64)
+		closeP, _ := strconv.ParseFloat(f[6], 64)
+		if closeP <= 0 {
+			continue
+		}
+		var chg *float64
+		if open > 0 {
+			c := round2((closeP - open) / open * 100)
+			chg = &c
+		}
+		return closeP, chg
+	}
+	return 0, nil
+}
+
+func coingeckoBTC(fx float64) map[string]interface{} {
+	d, e := fetchJSON("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,inr&include_24hr_change=true", nil)
+	if e != nil {
+		fmt.Println("[coingecko] failed:", e)
+		return nil
+	}
+	b := obj(obj(d)["bitcoin"])
+	usd, inr := num(b["usd"]), num(b["inr"])
+	if usd <= 0 {
+		return nil
+	}
+	if inr <= 0 {
+		inr = usd * fx
+	}
+	return map[string]interface{}{"inr": round2(inr), "usd": round2(usd), "chg": round2(num(b["usd_24h_change"]))}
+}
+
+var (
+	tickerMu    sync.Mutex
+	tickerCache map[string]interface{}
+	tickerTs    time.Time
+)
+
+// getTicker: Sensex/Nifty/Crude/BTC. Yahoo q1->q2 (browser UA), then
+// Stooq / CoinGecko. 15-min separate cache, stale-if-error: a 429
+// never nulls the ticker once it has succeeded once.
 func getTicker(fx float64) map[string]interface{} {
+	tickerMu.Lock()
+	cached, ts := tickerCache, tickerTs
+	tickerMu.Unlock()
+	if cached != nil && time.Since(ts) < 15*time.Minute {
+		return cached
+	}
 	type q struct {
 		key, sym string
+		stooq    []string
 	}
-	qs := []q{{"sensex", "^BSESN"}, {"nifty", "^NSEI"}, {"crude", "CL=F"}, {"btc", "BTC-USD"}}
+	qs := []q{
+		{"sensex", "^BSESN", []string{"^sensex", "^bse", "^snx"}},
+		{"nifty", "^NSEI", []string{"^nifty", "^nse", "^nsei"}},
+		{"crude", "CL=F", []string{"cl.f"}},
+		{"btc", "BTC-USD", []string{"btcusd"}},
+	}
 	out := map[string]interface{}{}
 	var wg sync.WaitGroup
 	var tmu sync.Mutex
@@ -225,6 +306,17 @@ func getTicker(fx float64) map[string]interface{} {
 		go func(it q) {
 			defer wg.Done()
 			price, chgPct, _, _ := yahooQuote(it.sym)
+			if price <= 0 && it.key == "btc" {
+				if cg := coingeckoBTC(fx); cg != nil {
+					tmu.Lock()
+					out[it.key] = cg
+					tmu.Unlock()
+					return
+				}
+			}
+			if price <= 0 {
+				price, chgPct = stooqQuote(it.stooq)
+			}
 			if price <= 0 {
 				return
 			}
@@ -242,8 +334,20 @@ func getTicker(fx float64) map[string]interface{} {
 		}(it)
 	}
 	wg.Wait()
+	fresh := len(out)
+	// merge stale fields for anything that failed this round
+	for k, v := range cached {
+		if _, ok := out[k]; !ok {
+			out[k] = v
+		}
+	}
 	if len(out) == 0 {
 		return nil
+	}
+	if fresh > 0 {
+		tickerMu.Lock()
+		tickerCache, tickerTs = out, time.Now()
+		tickerMu.Unlock()
 	}
 	return out
 }
@@ -357,11 +461,15 @@ func buildBody() (map[string]interface{}, error) {
 //go:embed tv.html
 var tvHTML []byte
 
+//go:embed transfer.html
+var transferHTML []byte
+
 func main() {
 	app := fiber.New()
 	app.Use(cors.New())
-	app.Get("/", func(c *fiber.Ctx) error { return c.SendString("SMJ Gold Rate API (Fiber) — GET /prices") })
+	app.Get("/", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.SendString(`<h2>SMJ Fiber</h2><ul><li><a href="/tv">TV Bhav</a></li><li><a href="/transfer">File Transfer</a></li><li><a href="/prices">Rates API</a></li></ul>`) })
 	app.Get("/tv", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(tvHTML) })
+	app.Get("/transfer", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(transferHTML) })
 	app.Get("/health", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"ok": true}) })
 	prices := func(c *fiber.Ctx) error {
 		c.Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
