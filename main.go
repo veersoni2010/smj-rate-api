@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -285,10 +286,14 @@ func buildBody() (map[string]interface{}, error) {
 	}, nil
 }
 
+//go:embed tv.html
+var tvHTML []byte
+
 func main() {
 	app := fiber.New()
 	app.Use(cors.New())
 	app.Get("/", func(c *fiber.Ctx) error { return c.SendString("SMJ Gold Rate API (Fiber) — GET /prices") })
+	app.Get("/tv", func(c *fiber.Ctx) error { c.Set("Content-Type","text/html; charset=utf-8"); return c.Send(tvHTML) })
 	app.Get("/health", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"ok": true}) })
 	prices := func(c *fiber.Ctx) error {
 		c.Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")

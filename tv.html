@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>श्री मोहन ज्वैलर्स — आज के आभूषण भाव</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { height:100%; overflow:hidden; background:#2b0a10; }
+  body {
+    font-family:'Noto Sans Devanagari', sans-serif; color:#fff;
+    background:radial-gradient(ellipse at 50% 0%, #5a1220 0%, #3d0d16 55%, #260810 100%);
+    display:flex; flex-direction:column;
+  }
+  .frame {
+    flex:1; margin:1.4vmin; border:0.45vmin solid #d4af37; border-radius:2.6vmin;
+    outline:0.15vmin solid rgba(212,175,55,.45); outline-offset:-1.1vmin;
+    display:flex; flex-direction:column; align-items:center; padding:2.2vmin 3vmin 0;
+    position:relative; overflow:hidden;
+  }
+  h1 { font-size:7.2vmin; font-weight:800; color:#ffd76e; line-height:1.15; text-shadow:0 0.4vmin 1.6vmin rgba(0,0,0,.55); }
+  .sub { font-size:3.1vmin; color:#e6c896; font-weight:600; letter-spacing:.12em; }
+  .rule { width:58%; height:0.32vmin; background:linear-gradient(90deg,transparent,#d4af37,transparent); margin:1.5vmin 0 1.1vmin; }
+  h2 { font-size:5vmin; font-weight:800; line-height:1.2; }
+  .cards { display:flex; gap:2.4vmin; width:100%; margin-top:2.6vmin; }
+  .card {
+    flex:1; background:rgba(255,255,255,.055); border:0.3vmin solid #d4af37; border-radius:2vmin;
+    text-align:center; padding:2.4vmin 1vmin 2vmin;
+  }
+  .label { font-size:4.4vmin; font-weight:800; color:#ffd76e; }
+  .price { font-size:7.6vmin; font-weight:800; line-height:1.18; font-variant-numeric:tabular-nums; }
+  .unit  { font-size:3vmin; color:#e6c896; }
+  .chg   { font-size:3.5vmin; font-weight:800; margin-top:.6vmin; font-variant-numeric:tabular-nums; }
+  .up { color:#2ecc71; } .down { color:#ff5a4e; } .flat { color:#cbb98f; }
+  .meta { margin-top:2.8vmin; font-size:3.6vmin; font-weight:600; color:#fff0c8; text-align:center; }
+  .when { margin-top:1vmin; font-size:3.2vmin; color:#c8b4a0; font-variant-numeric:tabular-nums; }
+  .note { margin-top:.6vmin; font-size:2.7vmin; color:#aa968c; }
+  .note.err { color:#ffb3ab; font-weight:700; }
+  .ticker-wrap {
+    width:100%; background:#0a0a0e; border-top:0.32vmin solid #d4af37;
+    margin-top:auto; overflow:hidden; white-space:nowrap; padding:1.5vmin 0;
+  }
+  .ticker { display:inline-block; white-space:nowrap; animation:scroll 38s linear infinite; font-size:3.4vmin; font-weight:700; }
+  .ticker span { margin:0 2.6vmin; font-variant-numeric:tabular-nums; }
+  .t-name { color:#ffd76e; } .t-price { color:#fff; }
+  @keyframes scroll { from { transform:translateX(0); } to { transform:translateX(-50%); } }
+  .live-dot { display:inline-block; width:1.6vmin; height:1.6vmin; border-radius:50%; background:#2ecc71; margin-right:1vmin; animation:pulse 1.6s infinite; vertical-align:middle; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.25} }
+</style>
+</head>
+<body>
+<div class="frame">
+  <h1>श्री मोहन ज्वैलर्स</h1>
+  <div class="sub">SMJ &nbsp;•&nbsp; करड़</div>
+  <div class="rule"></div>
+  <h2>आज के आभूषण भाव</h2>
+
+  <div class="cards">
+    <div class="card">
+      <div class="label">सोना 24K</div>
+      <div class="price" id="p24">—</div>
+      <div class="unit">प्रति 10 ग्राम</div>
+      <div class="chg flat" id="c24">&nbsp;</div>
+    </div>
+    <div class="card">
+      <div class="label">सोना 22K</div>
+      <div class="price" id="p22">—</div>
+      <div class="unit">प्रति 10 ग्राम</div>
+      <div class="chg flat" id="c22">&nbsp;</div>
+    </div>
+    <div class="card">
+      <div class="label">चाँदी</div>
+      <div class="price" id="psv">—</div>
+      <div class="unit">प्रति किलो</div>
+      <div class="chg flat" id="csv">&nbsp;</div>
+    </div>
+  </div>
+
+  <div class="meta">घड़ाई 10% &nbsp;•&nbsp; पुराना सोना एक्सचेंज ₹500/ग्राम कम</div>
+  <div class="when"><span class="live-dot"></span><span id="clock">—</span></div>
+  <div class="note" id="note">भाव हर मिनट अपने आप ताज़ा होता है</div>
+
+  <div class="ticker-wrap"><div class="ticker" id="ticker"></div></div>
+</div>
+
+<script>
+var API = '/prices';
+var inr = function(n){ return '₹' + Math.round(n).toLocaleString('en-IN'); };
+var lastOk = null;
+
+function chgHtml(pct, basePrice){
+  if (pct === null || pct === undefined || isNaN(pct)) return {html:'&nbsp;', cls:'chg flat'};
+  var diff = basePrice * pct / 100;
+  var arrow = pct > 0.004 ? '▲' : (pct < -0.004 ? '▼' : '■');
+  var cls = pct > 0.004 ? 'chg up' : (pct < -0.004 ? 'chg down' : 'chg flat');
+  var sign = diff > 0 ? '+' : (diff < 0 ? '−' : '');
+  return { html: arrow + ' ' + sign + inr(Math.abs(diff)).slice(0) + ' (' + Math.abs(pct).toFixed(2) + '%)', cls: cls };
+}
+
+function tickerItem(name, priceTxt, pct){
+  var arrow = pct > 0.004 ? '▲' : (pct < -0.004 ? '▼' : '■');
+  var cls = pct > 0.004 ? 'up' : (pct < -0.004 ? 'down' : 'flat');
+  return '<span><span class="t-name">' + name + '</span> <span class="t-price">' + priceTxt +
+         '</span> <span class="' + cls + '">' + arrow + Math.abs(pct).toFixed(2) + '%</span></span>';
+}
+
+function render(d){
+  var prem = d.premium || {};
+  var goldPremGm = (prem.gold != null ? prem.gold / 10 : 320);
+  var silverPremGm = (prem.silver != null ? prem.silver / 1000 : 3.35);
+  var jewPrem = (prem.jewellery != null ? prem.jewellery : 470);
+  var goldLive = d.gold_buy;              // 24K M-RATE per gram
+  var p24 = (goldLive + goldPremGm) * 10; // selling /10g
+  var p22 = (goldLive * 22 / 24 + jewPrem) * 10;
+  var psv = (d.silver_buy + silverPremGm) * 1000; // selling /kg
+
+  document.getElementById('p24').textContent = inr(p24);
+  document.getElementById('p22').textContent = inr(p22);
+  document.getElementById('psv').textContent = inr(psv);
+
+  var c24 = chgHtml(d.gold_chg, p24);
+  var c22 = chgHtml(d.gold_chg, p22);
+  var csv = chgHtml(d.silver_chg, psv);
+  [['c24',c24],['c22',c22],['csv',csv]].forEach(function(pair){
+    var el = document.getElementById(pair[0]);
+    el.innerHTML = pair[1].html; el.className = pair[1].cls;
+  });
+
+  var items = '';
+  items += tickerItem('MCX GOLD', inr(p24), d.gold_chg || 0);
+  items += tickerItem('MCX SILVER', inr(psv), d.silver_chg || 0);
+  var t = d.ticker || {};
+  if (t.sensex) items += tickerItem('SENSEX', Math.round(t.sensex.price).toLocaleString('en-IN'), t.sensex.chg || 0);
+  if (t.nifty)  items += tickerItem('NIFTY', Math.round(t.nifty.price).toLocaleString('en-IN'), t.nifty.chg || 0);
+  if (t.crude)  items += tickerItem('CRUDE', '$' + Number(t.crude.price).toFixed(2), t.crude.chg || 0);
+  if (t.btc)    items += tickerItem('BITCOIN', inr(t.btc.inr), t.btc.chg || 0);
+  document.getElementById('ticker').innerHTML = items + items; // duplicate for seamless loop
+
+  lastOk = new Date();
+  var note = document.getElementById('note');
+  note.className = 'note';
+  note.textContent = 'भाव हर मिनट अपने आप ताज़ा होता है';
+}
+
+function fail(){
+  var note = document.getElementById('note');
+  note.className = 'note err';
+  note.textContent = lastOk
+    ? 'भाव ताज़ा नहीं हो पाया — आख़िरी भाव दिख रहा है, फिर कोशिश हो रही है'
+    : 'भाव लोड नहीं हो पाया — internet check करो, फिर कोशिश हो रही है';
+}
+
+function load(){
+  fetch(API + '?t=' + Date.now(), {cache:'no-store'})
+    .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function(d){ if(!d || !d.gold_buy) throw new Error('bad'); render(d); })
+    .catch(fail);
+}
+
+var DAYS = ['रविवार','सोमवार','मंगलवार','बुधवार','गुरुवार','शुक्रवार','शनिवार'];
+var MONTHS = ['जनवरी','फ़रवरी','मार्च','अप्रैल','मई','जून','जुलाई','अगस्त','सितंबर','अक्टूबर','नवंबर','दिसंबर'];
+function clock(){
+  var now = new Date(new Date().toLocaleString('en-US', {timeZone:'Asia/Kolkata'}));
+  var h = now.getHours(), m = now.getMinutes(), s = now.getSeconds();
+  var ampm = h < 12 ? 'सुबह' : (h < 17 ? 'दोपहर' : (h < 20 ? 'शाम' : 'रात'));
+  var h12 = h % 12; if (h12 === 0) h12 = 12;
+  var pad = function(n){ return (n < 10 ? '0' : '') + n; };
+  document.getElementById('clock').textContent =
+    DAYS[now.getDay()] + ', ' + now.getDate() + ' ' + MONTHS[now.getMonth()] + ' ' + now.getFullYear() +
+    '  •  ' + ampm + ' ' + h12 + ':' + pad(m) + ':' + pad(s);
+}
+clock(); setInterval(clock, 1000);
+load(); setInterval(load, 60000);
+document.addEventListener('click', function(){
+  var el = document.documentElement;
+  if (el.requestFullscreen && !document.fullscreenElement) el.requestFullscreen().catch(function(){});
+});
+</script>
+</body>
+</html>
