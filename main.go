@@ -158,27 +158,94 @@ func getFX() (float64, error) {
 	return 0, fmt.Errorf("FX fetch failed")
 }
 
-func yahooMeta(sym string) (prev, high, low *float64) {
-	d, e := fetchJSON("https://query1.finance.yahoo.com/v8/finance/chart/"+url.PathEscape(sym)+"?interval=1d&range=1d", nil)
+// yahooQuote: live price + day change % from Yahoo chart meta.
+// Change %: regularMarketChangePercent first (always present), else
+// computed vs previousClose/chartPreviousClose, else vs prior daily close.
+func yahooQuote(sym string) (price float64, chgPct, high, low *float64) {
+	d, e := fetchJSON("https://query1.finance.yahoo.com/v8/finance/chart/"+url.PathEscape(sym)+"?interval=1d&range=5d", nil)
 	if e != nil {
-		return nil, nil, nil
+		fmt.Println("[yahoo]", sym, "failed:", e)
+		return 0, nil, nil, nil
 	}
 	r := arr(obj(obj(d)["chart"])["result"])
 	if len(r) == 0 {
-		return nil, nil, nil
+		return 0, nil, nil, nil
 	}
-	m := obj(obj(r[0])["meta"])
+	res := obj(r[0])
+	m := obj(res["meta"])
+	price = num(m["regularMarketPrice"])
 	p := func(k string) *float64 {
-		if v := num(m[k]); v > 0 {
+		if v, ok := m[k].(float64); ok && v != 0 {
 			return &v
 		}
 		return nil
 	}
-	prev = p("previousClose")
+	high, low = p("regularMarketDayHigh"), p("regularMarketDayLow")
+	if price <= 0 {
+		return 0, nil, high, low
+	}
+	if v := p("regularMarketChangePercent"); v != nil {
+		c := round2(*v)
+		return price, &c, high, low
+	}
+	prev := p("previousClose")
 	if prev == nil {
 		prev = p("chartPreviousClose")
 	}
-	return prev, p("regularMarketDayHigh"), p("regularMarketDayLow")
+	if prev == nil { // prior close from daily series
+		var closes []interface{}
+		if q := arr(obj(res["indicators"])["quote"]); len(q) > 0 {
+			closes = arr(obj(q[0])["close"])
+		}
+		for i := len(closes) - 2; i >= 0; i-- {
+			if v := num(closes[i]); v > 0 {
+				prev = &v
+				break
+			}
+		}
+	}
+	if prev != nil && *prev > 0 {
+		c := round2((price - *prev) / *prev * 100)
+		chgPct = &c
+	}
+	return price, chgPct, high, low
+}
+
+// getTicker: Sensex/Nifty/Crude/BTC for TV ticker. Failures -> nil field.
+func getTicker(fx float64) map[string]interface{} {
+	type q struct {
+		key, sym string
+	}
+	qs := []q{{"sensex", "^BSESN"}, {"nifty", "^NSEI"}, {"crude", "CL=F"}, {"btc", "BTC-USD"}}
+	out := map[string]interface{}{}
+	var wg sync.WaitGroup
+	var tmu sync.Mutex
+	for _, it := range qs {
+		wg.Add(1)
+		go func(it q) {
+			defer wg.Done()
+			price, chgPct, _, _ := yahooQuote(it.sym)
+			if price <= 0 {
+				return
+			}
+			var chg interface{}
+			if chgPct != nil {
+				chg = *chgPct
+			}
+			tmu.Lock()
+			if it.key == "btc" {
+				out[it.key] = map[string]interface{}{"inr": round2(price * fx), "usd": round2(price), "chg": chg}
+			} else {
+				out[it.key] = map[string]interface{}{"price": round2(price), "chg": chg}
+			}
+			tmu.Unlock()
+		}(it)
+	}
+	wg.Wait()
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func mcxOpen() bool {
@@ -265,23 +332,24 @@ func buildBody() (map[string]interface{}, error) {
 			mcxInfo = map[string]interface{}{"gold_10g": a.Gold10g, "silver_kg": a.SilverKg, "ts": a.Ts.UnixMilli()}
 		}
 	}
-	xauPrev, xauHigh, xauLow := yahooMeta("GC=F")
-	xagPrev, xagHigh, xagLow := yahooMeta("SI=F")
-	chg := func(now float64, prev *float64) interface{} {
-		if prev == nil {
+	_, goldChg, xauHigh, xauLow := yahooQuote("GC=F")
+	_, silverChg, xagHigh, xagLow := yahooQuote("SI=F")
+	chg := func(c *float64) interface{} {
+		if c == nil {
 			return nil
 		}
-		return round2((now - *prev) / *prev * 100)
+		return *c
 	}
+	ticker := getTicker(fx)
 	mu.Lock()
 	p := premium
 	mu.Unlock()
 	return map[string]interface{}{
 		"ok": true, "gold_buy": goldBuy, "silver_buy": silverBuy,
-		"gold_chg": chg(xau, xauPrev), "silver_chg": chg(xag, xagPrev),
+		"gold_chg": chg(goldChg), "silver_chg": chg(silverChg),
 		"intl": map[string]interface{}{"xau_usd": xau, "xag_usd": xag, "usd_inr": fx,
 			"xau_high": xauHigh, "xau_low": xauLow, "xag_high": xagHigh, "xag_low": xagLow},
-		"premium": p, "mcx": mcxInfo, "ticker": nil,
+		"premium": p, "mcx": mcxInfo, "ticker": ticker,
 		"ts": time.Now().UnixMilli(), "source": method,
 	}, nil
 }
@@ -293,7 +361,7 @@ func main() {
 	app := fiber.New()
 	app.Use(cors.New())
 	app.Get("/", func(c *fiber.Ctx) error { return c.SendString("SMJ Gold Rate API (Fiber) — GET /prices") })
-	app.Get("/tv", func(c *fiber.Ctx) error { c.Set("Content-Type","text/html; charset=utf-8"); return c.Send(tvHTML) })
+	app.Get("/tv", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(tvHTML) })
 	app.Get("/health", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"ok": true}) })
 	prices := func(c *fiber.Ctx) error {
 		c.Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
