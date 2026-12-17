@@ -30,9 +30,9 @@ const (
 )
 
 type Premium struct {
-	Gold       float64 `json:"gold"`
-	Silver     float64 `json:"silver"`
-	Jewellery  float64 `json:"jewellery"`
+	Gold        float64 `json:"gold"`
+	Silver      float64 `json:"silver"`
+	Jewellery   float64 `json:"jewellery"`
 	Jewellery18 float64 `json:"jewellery18"`
 }
 
@@ -53,7 +53,7 @@ var (
 
 type mcxAnchor struct {
 	GoldG, SilverG, Gold10g, SilverKg, RawGoldG, RawSilverG float64
-	Ts                                                     time.Time
+	Ts                                                      time.Time
 }
 
 var client = &http.Client{Timeout: 8 * time.Second}
@@ -345,6 +345,7 @@ func main() {
 		mu.Unlock()
 		return c.JSON(fiber.Map{"ok": true})
 	})
+	registerSignal(app) // SMJ File Transfer WebRTC signaling: /signal?room=CODE
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "3000"
