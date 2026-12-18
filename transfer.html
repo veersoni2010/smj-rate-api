@@ -89,7 +89,7 @@ let ws=null, pc=null, dc=null, isHost=false, joined=false, myCode=null, fatal=fa
 let transport=null,iceQueue=[],remoteSet=false,watchTimers=[],candTypes={},channels=[];
 const dbg=t=>{const d=$("debug"); if(d)d.textContent=t;};
 const sid=Math.random().toString(36).slice(2)+Date.now().toString(36);
-const incoming=new Map(); const acks=new Map();
+const incoming=new Map(),acks=new Map(),pendingMeta=new Set(),activeSends=new Set();let ctrlQueue=[];
 const fmt=n=>n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":n<1073741824?(n/1048576).toFixed(1)+" MB":(n/1073741824).toFixed(2)+" GB";
 const setStatus=t=>$("status").textContent=t;
 function makeCode(){const A="ABCDEFGHJKMNPQRSTUVWXYZ23456789";const b=new Uint8Array(6);crypto.getRandomValues(b);let s="";for(let i=0;i<6;i++)s+=A[b[i]%A.length];return s;}
@@ -97,11 +97,15 @@ function closeOld(){gen++;watchTimers.forEach(clearTimeout);watchTimers=[];
  if(ws){ws.onclose=null;ws.onmessage=null;try{ws.close();}catch(_){}}ws=null;
  if(pc){try{pc.close();}catch(_){}}pc=null;dc=null;joined=false;fatal=false;
  transport=null;iceQueue=[];remoteSet=false;candTypes={};channels=[];}
-const dcOpen=()=>dc&&dc.readyState==="open";
+const dcOpen=()=>channels.some(c=>c.readyState==="open");
 const linkOpen=()=>transport==="relay"?(ws&&ws.readyState===1):dcOpen();
 function dcSend(o){const j=JSON.stringify(o);
- if(transport==="relay"){if(ws&&ws.readyState===1)ws.send(j);}
- else if(dcOpen())dc.send(j);}
+ if(transport==="relay"){if(ws&&ws.readyState===1)ws.send(j);return;}
+ const c=(dc&&dc.readyState==="open")?dc:channels.find(x=>x.readyState==="open");
+ if(c)c.send(j);else ctrlQueue.push(j);}
+function flushCtrl(){const q=ctrlQueue;ctrlQueue=[];
+ for(const j of q){const c=channels.find(x=>x.readyState==="open");
+  if(c)c.send(j);else ctrlQueue.push(j);}}
 function buffered(){return transport==="relay"?(ws?ws.bufferedAmount:0)
  :channels.reduce((a,c)=>a+(c.readyState==="open"?c.bufferedAmount:0),0);}
 function sendRaw(buf){
@@ -246,7 +250,7 @@ function startPeer(initiator){
 function wireDc(c){
   c.binaryType="arraybuffer";
   c.bufferedAmountLowThreshold=4*1024*1024;
-  c.onopen=()=>{if(!transport)showConnected("p2p");};
+  c.onopen=()=>{flushCtrl();if(!transport)showConnected("p2p");};
   c.onmessage=e=>{
     if(typeof e.data==="string"){try{onData(JSON.parse(e.data));}catch(_){}}
     else onChunk(e.data);
@@ -327,9 +331,12 @@ $("fileInput").onchange=e=>{
   e.target.value="";
 };
 async function sendFile(file){
-  if(!linkOpen()){setStatus("पहले जोड़ो");return;}
+  const skey=file.name+"|"+file.size;
+  if(activeSends.has(skey)){setStatus("⚠ ये फ़ाइल पहले से जा रही है — duplicate नहीं भेजी");return;}
+  activeSends.add(skey);
+  if(!linkOpen()){activeSends.delete(skey);setStatus("पहले जोड़ो");return;}
   if(transport==="relay"&&file.size>RELAY_MAX){
-    setStatus("❌ Relay पर 500 MB से बड़ी फ़ाइल नहीं जाएगी — एक ही Wi-Fi पर जोड़कर भेजो");return;}
+    setStatus("❌ Relay पर 500 MB से बड़ी फ़ाइल नहीं जाएगी — एक ही Wi-Fi पर जोड़कर भेजो");activeSends.delete(skey);return;}
   const id=Math.random().toString(36).slice(2)+Date.now();
   const el=document.createElement("div"); el.className="file";
   el.innerHTML="<b></b> <span class='small'></span><div class='bar'><i></i></div><span class='small st'></span>";
@@ -337,15 +344,17 @@ async function sendFile(file){
   el.querySelector(".small").textContent="("+fmt(file.size)+")";
   $("sendList").appendChild(el);
   const bar=el.querySelector(".bar>i"), st=el.querySelector(".st");
-  dcSend({t:"meta",v:2,id,name:file.name,size:file.size,mime:file.type||"application/octet-stream"});
+  const metaMsg={t:"meta",v:2,id,name:file.name,size:file.size,mime:file.type||"application/octet-stream"};dcSend(metaMsg);
   st.textContent="दूसरी तरफ़ की हाँ का इंतज़ार…";
-  const ok=await new Promise(r=>{acks.set(id,r); setTimeout(()=>r(false),60000);});
-  if(!ok){st.textContent="❌ मना कर दिया / जवाब नहीं आया"; return;}
+  const ok=await new Promise(r=>{acks.set(id,r);
+   const re=setInterval(()=>{if(acks.has(id))dcSend(metaMsg);else clearInterval(re);},4000);
+   setTimeout(()=>{clearInterval(re);if(acks.delete(id))r(false);},60000);});
+  if(!ok){st.textContent="❌ मना कर दिया / जवाब नहीं आया"; activeSends.delete(skey); return;}
   const idBytes=new TextEncoder().encode(id);
   let off=0; const t0=Date.now();
   let step=transport==="relay"?RELAY_CHUNK:CHUNK;
   if(transport==="p2p"&&pc&&pc.sctp&&pc.sctp.maxMessageSize>0)
-    step=Math.min(step,pc.sctp.maxMessageSize);
+    step=Math.max(16384,Math.min(step,pc.sctp.maxMessageSize-(1+idBytes.length+4)));
   const limit=transport==="relay"?RELAY_HIGH:HIGH;
   let lastUi=0;
   while(off<file.size){
@@ -365,7 +374,7 @@ async function sendFile(file){
       bar.style.width=pct+"%";
       st.textContent=pct+"% • "+fmt(off)+" / "+fmt(file.size)+" • "+fmt(off/Math.max(1,(Date.now()-t0)/1000))+"/s";}
   }
-  dcSend({t:"done",id});
+  dcSend({t:"done",id}); activeSends.delete(skey);
   st.textContent="✅ भेज दिया ("+fmt(file.size)+")";
 }
 
@@ -385,10 +394,10 @@ function onChunk(data){
   f.el.querySelector(".bar>i").style.width=pct+"%";
   f.el.querySelector(".st").textContent=pct+"% • "+fmt(f.got)+" / "+fmt(f.meta.size);
 }
-function onData(d){
-  if(d.t==="meta"){
+async function onData(d){
+  if(d.t==="meta"){if(incoming.has(d.id)){dcSend({t:"ack",id:d.id});return;}if(pendingMeta.has(d.id))return;pendingMeta.add(d.id);
     if(!confirm("फ़ाइल आ रही है:\n"+d.name+" ("+fmt(d.size)+")\n\nलेनी है?")){
-      dcSend({t:"reject",id:d.id}); return;
+      pendingMeta.delete(d.id);dcSend({t:"reject",id:d.id}); return;
     }
     $("recvCard").classList.remove("hidden");
     const el=document.createElement("div"); el.className="file";
@@ -398,9 +407,10 @@ function onData(d){
     const list=$("recvList"); if(list.querySelector("p"))list.innerHTML="";
     list.appendChild(el);
     incoming.set(d.id,{meta:d,chunks:[],parts:new Map(),got:0,el});
-    dcSend({t:"ack",id:d.id});
+    pendingMeta.delete(d.id);dcSend({t:"ack",id:d.id});
   }else if(d.t==="done"){
     const f=incoming.get(d.id); if(!f)return;
+    for(let w=0;f.got<f.meta.size&&w<150;w++)await new Promise(r=>setTimeout(r,200));
     const ordered=f.meta.v===2?[...f.parts.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]):f.chunks;
     const blob=new Blob(ordered,{type:f.meta.mime});
     const a=document.createElement("a"); a.className="dl"; a.href=URL.createObjectURL(blob); a.download=f.meta.name;
