@@ -4,7 +4,6 @@ go 1.23.4
 
 require (
 	github.com/fasthttp/websocket v1.5.12
-	github.com/gofiber/contrib/websocket v1.3.4
 	github.com/gofiber/fiber/v2 v2.52.6
 )
 
