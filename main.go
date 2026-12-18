@@ -458,6 +458,9 @@ func buildBody() (map[string]interface{}, error) {
 	}, nil
 }
 
+//go:embed create.html
+var createHTML []byte
+
 //go:embed tv.html
 var tvHTML []byte
 
@@ -468,6 +471,7 @@ func main() {
 	app := fiber.New()
 	app.Use(cors.New())
 	app.Get("/", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.SendString(`<h2>SMJ Fiber</h2><ul><li><a href="/tv">TV Bhav</a></li><li><a href="/transfer">File Transfer</a></li><li><a href="/prices">Rates API</a></li></ul>`) })
+	app.Get("/create", func(c *fiber.Ctx) error { c.Set("Content-Type","text/html; charset=utf-8"); return c.Send(createHTML) })
 	app.Get("/tv", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(tvHTML) })
 	app.Get("/transfer", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(transferHTML) })
 	app.Get("/health", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"ok": true}) })
