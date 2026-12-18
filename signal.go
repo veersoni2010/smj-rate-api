@@ -1,10 +1,12 @@
 package main
 
-// SMJ File Transfer — WebRTC signaling on the SAME Fiber service.
-// GET /signal?room=CODE (WebSocket). Max 2 peers per room; JSON messages
-// (offer/answer/ice/bye) relayed verbatim to the other peer. File data
-// never touches this server — it flows peer-to-peer over the WebRTC
-// data channel. Nothing is stored.
+// SMJ File Transfer — WebRTC signaling + relay fallback, SAME Fiber service.
+// GET /signal?room=CODE (WebSocket). Max 2 peers per room. Signaling JSON
+// (offer/answer/ice/bye) relayed verbatim. File data normally flows
+// peer-to-peer (WebRTC data channel); when ICE fails (mobile CGNAT, no
+// TURN), clients switch to relay mode: file meta/ack/done JSON + binary
+// chunks pass through this socket in transit only — nothing is stored,
+// room relay bytes are capped (Render free bandwidth protection).
 
 import (
 	"encoding/json"
@@ -19,7 +21,8 @@ import (
 )
 
 const (
-	signalMaxMsg   = 64 * 1024 // SDP/ICE are a few KB; hard cap
+	signalMaxMsg   = 256 * 1024 // SDP/ICE few KB; relay chunks are 32KB
+	relayMaxBytes  = 1 << 30    // 1GB relayed per room, then relay stops
 	roomWaitExpiry = 15 * time.Minute
 	roomMaxAge     = 2 * time.Hour
 )
@@ -34,11 +37,13 @@ type signalPeer struct {
 	legacy bool   // old client without role param
 }
 
-func (p *signalPeer) send(b []byte) {
+func (p *signalPeer) send(b []byte) { p.sendType(websocket.TextMessage, b) }
+
+func (p *signalPeer) sendType(mt int, b []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	_ = p.conn.WriteMessage(websocket.TextMessage, b)
+	p.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	_ = p.conn.WriteMessage(mt, b)
 }
 
 func (p *signalPeer) sendJSON(v map[string]interface{}) {
@@ -47,8 +52,9 @@ func (p *signalPeer) sendJSON(v map[string]interface{}) {
 }
 
 type signalRoom struct {
-	peers   [2]*signalPeer
-	created time.Time
+	peers      [2]*signalPeer
+	created    time.Time
+	relayBytes int64
 }
 
 var (
@@ -191,6 +197,13 @@ func signalJanitor() {
 	}
 }
 
+func (r *signalRoom) addRelay(n int) bool {
+	roomsMu.Lock()
+	defer roomsMu.Unlock()
+	r.relayBytes += int64(n)
+	return r.relayBytes <= relayMaxBytes
+}
+
 func registerSignal(app *fiber.App) {
 	go signalJanitor()
 	app.Use("/signal", func(c *fiber.Ctx) error {
@@ -264,10 +277,22 @@ func registerSignal(app *fiber.App) {
 				break
 			}
 			c.SetReadDeadline(time.Now().Add(70 * time.Second))
+			o := otherPeer(room, me)
+			if o == nil {
+				continue
+			}
+			if mt == websocket.BinaryMessage {
+				// Relay-mode file chunk: transit only, capped per room.
+				if !room.addRelay(len(msg)) {
+					me.sendJSON(map[string]interface{}{"t": "error", "error": "relay-limit"})
+					continue
+				}
+				o.sendType(websocket.BinaryMessage, msg)
+				continue
+			}
 			if mt != websocket.TextMessage {
 				continue
 			}
-			// Only relay known signaling types.
 			var probe struct {
 				T string `json:"t"`
 			}
@@ -275,10 +300,8 @@ func registerSignal(app *fiber.App) {
 				continue
 			}
 			switch probe.T {
-			case "offer", "answer", "ice", "bye":
-				if o := otherPeer(room, me); o != nil {
-					o.send(msg)
-				}
+			case "offer", "answer", "ice", "bye", "relay", "meta", "ack", "reject", "done":
+				o.send(msg)
 			}
 		}
 		close(done)

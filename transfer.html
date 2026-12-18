@@ -34,6 +34,7 @@ footer{text-align:center;color:#e8d9ae;font-size:12px;padding:0 16px 26px;line-h
 <header><div class="logo">SMJ</div><h1>SMJ File Transfer</h1><p>श्री मोहन ज्वैलर्स, करड़ • फ़ोन से फ़ोन / कंप्यूटर — सीधा, बिना सर्वर पर फ़ाइल रखे</p></header>
 <main>
 <div id="status">तैयार है</div>
+<div id="debug" style="text-align:center;color:#e8d9ae;font-size:12px;min-height:16px"></div>
 
 <section class="card" id="homeCard">
   <h2>📥 फ़ाइल लेनी है? (Receive)</h2>
@@ -66,35 +67,98 @@ footer{text-align:center;color:#e8d9ae;font-size:12px;padding:0 16px 26px;line-h
   <div id="recvList"><p class="small">भेजने वाले के फ़ाइल चुनने का इंतज़ार है…</p></div>
 </section>
 </main>
-<footer>फ़ाइल सीधे एक डिवाइस से दूसरे डिवाइस जाती है (WebRTC, encrypted)। कोई फ़ाइल किसी सर्वर पर save नहीं होती — जोड़ने के लिए SMJ का अपना Fiber signaling server इस्तेमाल होता है।<br>
+<footer>फ़ाइल पहले सीधे डिवाइस से डिवाइस जाती है (WebRTC, encrypted)। Network न जुड़े तो SMJ server से होकर जाती है (relay, 500 MB तक) — फ़ाइल server पर save नहीं होती, सिर्फ़ गुज़रती है।<br>
+🔒 Privacy: relay में भी फ़ाइल server पर save नहीं होती — हर हिस्सा (chunk) आगे भेजते ही server से हट जाता है, भेजना पूरा होते ही कुछ नहीं बचता।<br>
 दोनों डिवाइस पर internet चाहिए। एक ही Wi-Fi पर हो तो रफ़्तार सबसे तेज़ रहेगी।<br>
 प्रेरणा: Open QuickShare (GPL-3.0) के protocol study से — ये उसका code नहीं है, SMJ का अपना WebRTC version है।</footer>
 
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const CHUNK=64*1024, HIGH=4*1024*1024;
+const CHUNK=256*1024, RELAY_CHUNK=128*1024, HIGH=16*1024*1024, RELAY_HIGH=8*1024*1024, RELAY_MAX=500*1024*1024, NCHAN=4;
 // Signaling: apna Fiber server (Render). File data peer-to-peer WebRTC
 // data channel se jata hai — server par kuch save nahi hota.
 const SIGNAL="wss://smj-rate-api.onrender.com/signal?room=";
-const ICE={iceServers:[{urls:"stun:stun.l.google.com:19302"},{urls:"stun:stun1.l.google.com:19302"}]};
+// STUN + free public TURN (OpenRelay). TURN bhi fail ho to apna server relay.
+const ICE={iceServers:[
+ {urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302","stun:stun.cloudflare.com:3478"]},
+ {urls:["turn:openrelay.metered.ca:80","turn:openrelay.metered.ca:443","turns:openrelay.metered.ca:443"],
+  username:"openrelayproject",credential:"openrelayproject"}],
+ iceCandidatePoolSize:4};
 let ws=null, pc=null, dc=null, isHost=false, joined=false, myCode=null, fatal=false, hostTries=0, guestTries=0, gen=0;
+let transport=null,iceQueue=[],remoteSet=false,watchTimers=[],candTypes={},channels=[];
+const dbg=t=>{const d=$("debug"); if(d)d.textContent=t;};
 const sid=Math.random().toString(36).slice(2)+Date.now().toString(36);
 const incoming=new Map(); const acks=new Map();
 const fmt=n=>n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":n<1073741824?(n/1048576).toFixed(1)+" MB":(n/1073741824).toFixed(2)+" GB";
 const setStatus=t=>$("status").textContent=t;
 function makeCode(){const A="ABCDEFGHJKMNPQRSTUVWXYZ23456789";const b=new Uint8Array(6);crypto.getRandomValues(b);let s="";for(let i=0;i<6;i++)s+=A[b[i]%A.length];return s;}
-function closeOld(){gen++;if(ws){ws.onclose=null;ws.onmessage=null;try{ws.close();}catch(_){}}ws=null;if(pc){try{pc.close();}catch(_){}}pc=null;dc=null;joined=false;fatal=false;}
+function closeOld(){gen++;watchTimers.forEach(clearTimeout);watchTimers=[];
+ if(ws){ws.onclose=null;ws.onmessage=null;try{ws.close();}catch(_){}}ws=null;
+ if(pc){try{pc.close();}catch(_){}}pc=null;dc=null;joined=false;fatal=false;
+ transport=null;iceQueue=[];remoteSet=false;candTypes={};channels=[];}
 const dcOpen=()=>dc&&dc.readyState==="open";
-function dcSend(o){dc.send(JSON.stringify(o));}
+const linkOpen=()=>transport==="relay"?(ws&&ws.readyState===1):dcOpen();
+function dcSend(o){const j=JSON.stringify(o);
+ if(transport==="relay"){if(ws&&ws.readyState===1)ws.send(j);}
+ else if(dcOpen())dc.send(j);}
+function buffered(){return transport==="relay"?(ws?ws.bufferedAmount:0)
+ :channels.reduce((a,c)=>a+(c.readyState==="open"?c.bufferedAmount:0),0);}
+function sendRaw(buf){
+ if(transport==="relay"){ws.send(buf);return;}
+ let best=null;
+ for(const c of channels)if(c.readyState==="open"&&(!best||c.bufferedAmount<best.bufferedAmount))best=c;
+ (best||dc).send(buf);}
+function waitDrain(limit){
+ return new Promise(res=>{
+  if(buffered()<=limit)return res();
+  const iv=setInterval(()=>{if(buffered()<=limit){clearInterval(iv);res();}},5);
+ });}
+function showConnected(mode){
+ transport=mode; watchTimers.forEach(clearTimeout); watchTimers=[];
+ setStatus(mode==="relay"?"✅ जुड़ गया! (server relay — internet/mobile data लगेगा, थोड़ा धीमा)":"✅ जुड़ गया! (सीधा — local हो तो mobile data zero)");
+ dbg(mode==="relay"?"रास्ता: SMJ server relay (500 MB तक)":"रास्ता: सीधा P2P");
+ $("homeCard").classList.add("hidden");
+ $(isHost?"recvCard":"sendCard").classList.remove("hidden");
+ if(isHost)$("sendCard").classList.remove("hidden");
+}
+function switchRelay(why){
+ if(transport||!ws||ws.readyState!==1)return;
+ dbg("P2P नहीं जुड़ा ("+why+") — server relay पर जा रहे हैं…");
+ if(ws&&ws.readyState===1)ws.send(JSON.stringify({t:"relay"}));
+ showConnected("relay");
+}
+function armWatchdog(){
+ watchTimers.forEach(clearTimeout); watchTimers=[];
+ // 12s: ICE restart (host), 25s: server relay fallback — atka nahi rahega.
+ watchTimers.push(setTimeout(()=>{
+   if(transport||!pc)return;
+   dbg("जुड़ने में देर — फिर कोशिश (ICE restart)…");
+   if(isHost&&pc.signalingState==="stable")
+     pc.createOffer({iceRestart:true}).then(async o=>{
+       await pc.setLocalDescription(o);
+       if(ws&&ws.readyState===1)ws.send(JSON.stringify({t:"offer",sdp:o.sdp}));
+     }).catch(()=>{});
+ },12000));
+ watchTimers.push(setTimeout(()=>{if(!transport)switchRelay("timeout");},25000));
+}
+async function setRemote(desc){
+ await pc.setRemoteDescription(desc); remoteSet=true;
+ const q=iceQueue; iceQueue=[];
+ for(const c of q){try{await pc.addIceCandidate(c);}catch(_){}}
+}
 
 function connectSignal(code,attempt){
   attempt=attempt||0;
   const myGen=gen;
   ws=new WebSocket(SIGNAL+code+"&role="+(isHost?"host":"guest")+"&sid="+sid);
+  ws.binaryType="arraybuffer";
   ws.onmessage=async e=>{
     if(myGen!==gen)return;
+    if(typeof e.data!=="string"){onChunk(e.data);return;} // relay chunk
     let m; try{m=JSON.parse(e.data);}catch(_){return;}
+    if(m.t==="relay"){if(!transport)showConnected("relay");return;}
+    if(m.t==="meta"||m.t==="ack"||m.t==="reject"||m.t==="done"){onData(m);return;}
     if(m.t==="joined"){
       joined=true; myCode=code;
       if(isHost){
@@ -103,21 +167,23 @@ function connectSignal(code,attempt){
         $("qr").innerHTML=""; new QRCode($("qr"),{text:url,width:190,height:190});
         setStatus("इंतज़ार है — भेजने वाला कोड डाले या QR scan करे");
         if(m.peers===2)startPeer(true);
-      }else setStatus("जोड़ रहा है…");
+      }else{setStatus("जोड़ रहा है…"); armWatchdog();}
     }else if(m.t==="peer-joined"&&isHost){
       startPeer(true);
     }else if(m.t==="offer"&&!isHost){
-      startPeer(false);
-      await pc.setRemoteDescription({type:"offer",sdp:m.sdp});
+      if(!pc)startPeer(false);
+      await setRemote({type:"offer",sdp:m.sdp});
       const ans=await pc.createAnswer();
       await pc.setLocalDescription(ans);
       ws.send(JSON.stringify({t:"answer",sdp:ans.sdp}));
-    }else if(m.t==="answer"&&isHost){
-      await pc.setRemoteDescription({type:"answer",sdp:m.sdp});
-    }else if(m.t==="ice"&&pc){
-      try{await pc.addIceCandidate(m.candidate);}catch(_){}
+    }else if(m.t==="answer"&&isHost&&pc){
+      await setRemote({type:"answer",sdp:m.sdp});
+    }else if(m.t==="ice"){
+      // Remote description se pehle aaya candidate khoya nahi jayega.
+      if(pc&&remoteSet){try{await pc.addIceCandidate(m.candidate);}catch(_){}}
+      else iceQueue.push(m.candidate);
     }else if(m.t==="peer-left"){
-      if(!dcOpen())setStatus("❌ दूसरा डिवाइस हट गया — नया कोड बनाकर फिर कोशिश करो");
+      if(!linkOpen())setStatus("❌ दूसरा डिवाइस हट गया — नया कोड बनाकर फिर कोशिश करो");
     }else if(m.t==="error"){
       fatal=true; // onclose wala retry loop band — yahi purani gadbad thi
       if(isHost&&(m.error==="host-exists"||m.error==="room-full")&&hostTries<5){
@@ -130,6 +196,8 @@ function connectSignal(code,attempt){
         setStatus("❌ ये कोड नहीं मिला — लेने वाले से नया कोड बनवाओ, फिर QR scan करो");
       }else if(m.error==="room-full"){
         setStatus("❌ ये कोड पहले से इस्तेमाल में है — लेने वाले से नया कोड बनवाओ");
+      }else if(m.error==="relay-limit"){
+        setStatus("❌ Relay की सीमा (1 GB) पूरी — नया कोड बनाकर फिर जोड़ो");
       }else setStatus("❌ गड़बड़ ("+m.error+") — नया कोड बनाकर कोशिश करो");
     }
   };
@@ -144,17 +212,29 @@ function connectSignal(code,attempt){
 }
 
 function startPeer(initiator){
+  if(pc)return;
   pc=new RTCPeerConnection(ICE);
+  armWatchdog();
   pc.onicecandidate=e=>{
-    if(e.candidate&&ws&&ws.readyState===1)
-      ws.send(JSON.stringify({t:"ice",candidate:e.candidate.toJSON()}));
+    if(e.candidate){
+      const ty=(e.candidate.candidate.match(/ typ (\w+)/)||[])[1]||"?";
+      candTypes[ty]=(candTypes[ty]||0)+1;
+      dbg("जोड़ने के रास्ते: "+Object.entries(candTypes).map(([k,v])=>k+"×"+v).join(", "));
+      if(ws&&ws.readyState===1)
+        ws.send(JSON.stringify({t:"ice",candidate:e.candidate.toJSON()}));
+    }
+  };
+  pc.oniceconnectionstatechange=()=>{
+    dbg("ICE: "+pc.iceConnectionState+" • रास्ते: "+Object.entries(candTypes).map(([k,v])=>k+"×"+v).join(", "));
+    if(pc.iceConnectionState==="failed")switchRelay("ICE failed");
   };
   pc.onconnectionstatechange=()=>{
-    if(pc.connectionState==="failed"||pc.connectionState==="disconnected")
-      setStatus("❌ कनेक्शन टूटा — दोनों एक ही Wi-Fi पर हों तो सबसे अच्छा; पेज refresh करो");
+    if(pc.connectionState==="failed")switchRelay("connection failed");
   };
-  if(initiator){dc=pc.createDataChannel("file",{ordered:true}); wireDc();}
-  else pc.ondatachannel=e=>{dc=e.channel; wireDc();};
+  if(initiator){
+    for(let i=0;i<NCHAN;i++){const c=pc.createDataChannel("file"+i,{ordered:true});channels.push(c);wireDc(c);}
+    dc=channels[0];
+  }else pc.ondatachannel=e=>{channels.push(e.channel);if(!dc)dc=e.channel;wireDc(e.channel);};
   if(initiator){
     pc.createOffer().then(async o=>{
       await pc.setLocalDescription(o);
@@ -163,20 +243,16 @@ function startPeer(initiator){
   }
 }
 
-function wireDc(){
-  dc.binaryType="arraybuffer";
-  dc.bufferedAmountLowThreshold=1024*1024;
-  dc.onopen=()=>{
-    setStatus("✅ जुड़ गया!");
-    $("homeCard").classList.add("hidden");
-    $(isHost?"recvCard":"sendCard").classList.remove("hidden");
-    if(isHost)$("sendCard").classList.remove("hidden"); // host bhi bhej sakta hai
-  };
-  dc.onmessage=e=>{
+function wireDc(c){
+  c.binaryType="arraybuffer";
+  c.bufferedAmountLowThreshold=4*1024*1024;
+  c.onopen=()=>{if(!transport)showConnected("p2p");};
+  c.onmessage=e=>{
     if(typeof e.data==="string"){try{onData(JSON.parse(e.data));}catch(_){}}
     else onChunk(e.data);
   };
-  dc.onclose=()=>setStatus("❌ कनेक्शन बंद हो गया — पेज refresh करो");
+  c.onclose=()=>{if(transport==="p2p"&&!channels.some(x=>x.readyState==="open"))
+    setStatus("❌ कनेक्शन बंद हो गया — पेज refresh करो");};
 }
 
 $("btnHost").onclick=()=>{
@@ -240,9 +316,20 @@ $("btnScan").onclick=async()=>{
 
 // ---- Bhejna (chunked, backpressure ke saath) ----
 $("drop").onclick=()=>$("fileInput").click();
-$("fileInput").onchange=e=>{[...e.target.files].forEach(sendFile); e.target.value="";};
+$("fileInput").onchange=e=>{
+  const seen=new Set(); let dups=0;
+  for(const f of e.target.files){
+    const k=f.name+"|"+f.size;
+    if(seen.has(k)){dups++;continue;} seen.add(k); sendFile(f);
+  }
+  if(dups)setStatus("⚠ "+dups+" duplicate file chhod di — data bacha");
+  if(transport==="relay")setStatus("Relay: internet/mobile data lagega — badi file local Wi-Fi par bhejo, data bachega");
+  e.target.value="";
+};
 async function sendFile(file){
-  if(!dcOpen()){setStatus("पहले जोड़ो");return;}
+  if(!linkOpen()){setStatus("पहले जोड़ो");return;}
+  if(transport==="relay"&&file.size>RELAY_MAX){
+    setStatus("❌ Relay पर 500 MB से बड़ी फ़ाइल नहीं जाएगी — एक ही Wi-Fi पर जोड़कर भेजो");return;}
   const id=Math.random().toString(36).slice(2)+Date.now();
   const el=document.createElement("div"); el.className="file";
   el.innerHTML="<b></b> <span class='small'></span><div class='bar'><i></i></div><span class='small st'></span>";
@@ -250,22 +337,33 @@ async function sendFile(file){
   el.querySelector(".small").textContent="("+fmt(file.size)+")";
   $("sendList").appendChild(el);
   const bar=el.querySelector(".bar>i"), st=el.querySelector(".st");
-  dcSend({t:"meta",id,name:file.name,size:file.size,mime:file.type||"application/octet-stream"});
+  dcSend({t:"meta",v:2,id,name:file.name,size:file.size,mime:file.type||"application/octet-stream"});
   st.textContent="दूसरी तरफ़ की हाँ का इंतज़ार…";
   const ok=await new Promise(r=>{acks.set(id,r); setTimeout(()=>r(false),60000);});
   if(!ok){st.textContent="❌ मना कर दिया / जवाब नहीं आया"; return;}
   const idBytes=new TextEncoder().encode(id);
   let off=0; const t0=Date.now();
+  let step=transport==="relay"?RELAY_CHUNK:CHUNK;
+  if(transport==="p2p"&&pc&&pc.sctp&&pc.sctp.maxMessageSize>0)
+    step=Math.min(step,pc.sctp.maxMessageSize);
+  const limit=transport==="relay"?RELAY_HIGH:HIGH;
+  let lastUi=0;
   while(off<file.size){
-    while(dc.bufferedAmount>HIGH) await new Promise(r=>setTimeout(r,40));
-    const buf=await file.slice(off,off+CHUNK).arrayBuffer();
-    const pkt=new Uint8Array(1+idBytes.length+buf.byteLength);
-    pkt[0]=idBytes.length; pkt.set(idBytes,1); pkt.set(new Uint8Array(buf),1+idBytes.length);
-    dc.send(pkt.buffer);
-    off+=buf.byteLength;
-    const pct=Math.round(off/file.size*100);
-    bar.style.width=pct+"%";
-    st.textContent=pct+"% • "+fmt(off)+" / "+fmt(file.size)+" • "+fmt(off/Math.max(1,(Date.now()-t0)/1000))+"/s";
+    const block=new Uint8Array(await file.slice(off,off+8*1024*1024).arrayBuffer());
+    for(let b=0;b<block.length;b+=step){
+      await waitDrain(limit);
+      const part=block.subarray(b,Math.min(b+step,block.length));
+      const pkt=new Uint8Array(1+idBytes.length+4+part.length);
+      pkt[0]=idBytes.length; pkt.set(idBytes,1);
+      new DataView(pkt.buffer).setUint32(1+idBytes.length,off+b);
+      pkt.set(part,1+idBytes.length+4);
+      sendRaw(pkt.buffer);
+    }
+    off+=block.length;
+    if(Date.now()-lastUi>200||off>=file.size){lastUi=Date.now();
+      const pct=Math.round(off/file.size*100);
+      bar.style.width=pct+"%";
+      st.textContent=pct+"% • "+fmt(off)+" / "+fmt(file.size)+" • "+fmt(off/Math.max(1,(Date.now()-t0)/1000))+"/s";}
   }
   dcSend({t:"done",id});
   st.textContent="✅ भेज दिया ("+fmt(file.size)+")";
@@ -277,8 +375,12 @@ function onChunk(data){
   const idLen=u[0];
   const id=new TextDecoder().decode(u.slice(1,1+idLen));
   const f=incoming.get(id); if(!f)return;
-  const chunk=data.slice(1+idLen);
-  f.chunks.push(chunk); f.got+=chunk.byteLength;
+  let chunk;
+  if(f.meta.v===2){
+    const off=new DataView(data).getUint32(1+idLen);
+    chunk=data.slice(1+idLen+4); f.parts.set(off,chunk);
+  }else{chunk=data.slice(1+idLen); f.chunks.push(chunk);}
+  f.got+=chunk.byteLength;
   const pct=f.meta.size?Math.round(f.got/f.meta.size*100):100;
   f.el.querySelector(".bar>i").style.width=pct+"%";
   f.el.querySelector(".st").textContent=pct+"% • "+fmt(f.got)+" / "+fmt(f.meta.size);
@@ -295,11 +397,12 @@ function onData(d){
     el.querySelector(".small").textContent="("+fmt(d.size)+")";
     const list=$("recvList"); if(list.querySelector("p"))list.innerHTML="";
     list.appendChild(el);
-    incoming.set(d.id,{meta:d,chunks:[],got:0,el});
+    incoming.set(d.id,{meta:d,chunks:[],parts:new Map(),got:0,el});
     dcSend({t:"ack",id:d.id});
   }else if(d.t==="done"){
     const f=incoming.get(d.id); if(!f)return;
-    const blob=new Blob(f.chunks,{type:f.meta.mime});
+    const ordered=f.meta.v===2?[...f.parts.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]):f.chunks;
+    const blob=new Blob(ordered,{type:f.meta.mime});
     const a=document.createElement("a"); a.className="dl"; a.href=URL.createObjectURL(blob); a.download=f.meta.name;
     a.textContent="⬇️ Save करो — "+f.meta.name;
     f.el.querySelector(".st").textContent="✅ आ गई ("+fmt(f.got)+")";
