@@ -1,25 +1,29 @@
 <!doctype html><html lang="hi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Lizard Create — SMJ</title>
+<title>लिज़ार्ड Create — SMJ</title>
 <style>body{font-family:sans-serif;background:#5B1020;color:#FFF6E5;margin:0;padding:20px}
 .card{background:#7A1A2E;border:1px solid #D4AF37;border-radius:18px;padding:18px;max-width:720px;margin:auto}
-input,button{padding:12px;border-radius:10px;border:0;width:100%;margin:8px 0;font-size:16px}
-button{background:#D4AF37;color:#5B1020;font-weight:bold}img{width:100%;border-radius:12px}</style></head>
-<body><div class="card"><h1>🦎 Lizard Create</h1>
-<p>Computer browser (Chrome, WebGPU) par chhota AI model yahin chalega — photo browser me banegi, server par kuch nahi jayega. Phone par WebGPU kamzor hai, wahan Flow/Gemini behtar hai.</p>
-<input id="p" placeholder="Prompt likho — jaise: gold necklace on maroon velvet">
-<button id="go">Photo banao (WebGPU try)</button>
+input,button{padding:12px;border-radius:10px;border:0;width:100%;margin:8px 0;font-size:16px;box-sizing:border-box}
+button{background:#D4AF37;color:#5B1020;font-weight:bold}img{width:100%;border-radius:12px;display:none}
+a{color:#D4AF37}</style></head>
+<body><div class="card"><h1>🦎 लिज़ार्ड Create</h1>
+<p>यहाँ लिखो, photo बनेगी — phone पर भी चलेगा, मुफ़्त है।</p>
+<input id="p" placeholder="जैसे: maroon velvet पर सोने का हार">
+<button id="go">Photo बनाओ</button>
 <p id="st"></p><img id="out">
-<p><a style="color:#D4AF37" href="https://labs.google/fx/tools/flow">Google Flow (video)</a> ·
-<a style="color:#D4AF37" href="https://gemini.google.com">Gemini</a></p></div>
-<script type="module">
-const st=document.getElementById('st');
-document.getElementById('go').onclick=async()=>{
-  if(!navigator.gpu){st.textContent='Is browser me WebGPU nahi hai. Chrome computer par kholo, ya Flow/Gemini use karo.';return;}
-  st.textContent='Model load ho raha hai (pehli baar time lagega)…';
-  try{
-    const {DiffusionPipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/diffusers/dist/index.js');
-    st.textContent='Diffusers.js load ho gaya. Chhota model download hoga — phone par slow/fail ho sakta hai, computer best hai.';
-  }catch(e){st.textContent='Model load nahi hua: '+e.message+' — Flow/Gemini link use karo.';}
+<p><a href="https://labs.google/fx/tools/flow">Google Flow (video)</a> ·
+<a href="https://gemini.google.com">Gemini</a></p></div>
+<script>
+const st=document.getElementById('st'),out=document.getElementById('out');
+document.getElementById('go').onclick=()=>{
+  const p=document.getElementById('p').value.trim();
+  if(!p){st.textContent='पहले लिखो क्या बनाना है वीर।';return;}
+  st.textContent='Photo बन रही है वीर, थोड़ा इंतज़ार करो…';
+  out.style.display='none';
+  const url='https://image.pollinations.ai/prompt/'+encodeURIComponent(p)+
+    '?width=1024&height=1024&nologo=true&seed='+Math.floor(Math.random()*99999);
+  out.onload=()=>{out.style.display='block';st.textContent='बन गई वीर! Photo दबाकर save कर लो।';};
+  out.onerror=()=>{st.textContent='Photo नहीं बनी वीर, internet देखकर फिर कोशिश करो — या Gemini link खोलो।';};
+  out.src=url;
 };
 </script></body></html>
