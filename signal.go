@@ -27,9 +27,11 @@ const (
 var roomCodeRe = regexp.MustCompile(`^[A-Z0-9]{4,12}$`)
 
 type signalPeer struct {
-	conn *websocket.Conn
-	mu   sync.Mutex // serializes writes (relay + ping + notices)
-	role string
+	conn   *websocket.Conn
+	mu     sync.Mutex // serializes writes (relay + ping + notices)
+	role   string
+	sid    string // per-page session id: reconnect replaces own stale peer
+	legacy bool   // old client without role param
 }
 
 func (p *signalPeer) send(b []byte) {
@@ -54,27 +56,86 @@ var (
 	rooms   = map[string]*signalRoom{}
 )
 
-// joinRoom returns (room, peer, other, ok). ok=false when room is full.
-func joinRoom(code string, c *websocket.Conn) (*signalRoom, *signalPeer, *signalPeer, bool) {
+// joinRoom returns (room, peer, other, replaced, errCode).
+// role=host: slot 0, host-exists if taken by another session (client
+// auto-picks a fresh code). role=guest: needs a host already waiting,
+// else no-host (prevents sender-first deadlock where nobody offers).
+// Same sid reconnecting replaces its own stale peer (page refresh /
+// network drop) instead of filling the room. Legacy clients (no role)
+// take the first free slot; a real host arriving later swaps a legacy
+// first peer into the guest slot.
+func joinRoom(code string, c *websocket.Conn, role, sid string) (*signalRoom, *signalPeer, *signalPeer, *signalPeer, string) {
 	roomsMu.Lock()
 	defer roomsMu.Unlock()
 	r := rooms[code]
+	if r != nil {
+		n := 0
+		for _, p := range r.peers {
+			if p != nil {
+				n++
+			}
+		}
+		age := time.Since(r.created)
+		if (n < 2 && age > roomWaitExpiry) || age > roomMaxAge {
+			for _, p := range r.peers {
+				if p != nil {
+					p.sendJSON(map[string]interface{}{"t": "error", "error": "room-expired"})
+					p.conn.Close()
+				}
+			}
+			delete(rooms, code)
+			r = nil
+		}
+	}
 	if r == nil {
 		r = &signalRoom{created: time.Now()}
 		rooms[code] = r
 	}
-	for i := 0; i < 2; i++ {
-		if r.peers[i] == nil {
-			role := "guest"
-			if i == 0 {
-				role = "host"
+	mk := func(slot int, rname string) (*signalRoom, *signalPeer, *signalPeer, *signalPeer, string) {
+		p := &signalPeer{conn: c, role: rname, sid: sid, legacy: role == ""}
+		replaced := r.peers[slot]
+		r.peers[slot] = p
+		return r, p, r.peers[1-slot], replaced, ""
+	}
+	if sid != "" {
+		for i := 0; i < 2; i++ {
+			if r.peers[i] != nil && r.peers[i].sid == sid {
+				return mk(i, r.peers[i].role)
 			}
-			p := &signalPeer{conn: c, role: role}
-			r.peers[i] = p
-			return r, p, r.peers[1-i], true
 		}
 	}
-	return r, nil, nil, false
+	switch role {
+	case "host":
+		if r.peers[0] != nil {
+			if r.peers[0].legacy && r.peers[1] == nil {
+				r.peers[1] = r.peers[0]
+				r.peers[1].role = "guest"
+				r.peers[0] = nil
+			} else {
+				return r, nil, nil, nil, "host-exists"
+			}
+		}
+		return mk(0, "host")
+	case "guest":
+		if r.peers[0] == nil {
+			return r, nil, nil, nil, "no-host"
+		}
+		if r.peers[1] != nil {
+			return r, nil, nil, nil, "room-full"
+		}
+		return mk(1, "guest")
+	default:
+		for i := 0; i < 2; i++ {
+			if r.peers[i] == nil {
+				rname := "guest"
+				if i == 0 {
+					rname = "host"
+				}
+				return mk(i, rname)
+			}
+		}
+		return r, nil, nil, nil, "room-full"
+	}
 }
 
 func leaveRoom(code string, r *signalRoom, p *signalPeer) *signalPeer {
@@ -106,7 +167,7 @@ func otherPeer(r *signalRoom, p *signalPeer) *signalPeer {
 
 // Janitor: lone waiting rooms expire in 15 min, any room in 2 h.
 func signalJanitor() {
-	for range time.Tick(time.Minute) {
+	for range time.Tick(20 * time.Second) {
 		roomsMu.Lock()
 		for code, r := range rooms {
 			n := 0
@@ -145,11 +206,22 @@ func registerSignal(app *fiber.App) {
 			c.Close()
 			return
 		}
-		room, me, other, ok := joinRoom(code, c)
-		if !ok {
-			_ = c.WriteJSON(map[string]interface{}{"t": "error", "error": "room-full"})
+		role := strings.ToLower(strings.TrimSpace(c.Query("role")))
+		if role != "host" && role != "guest" {
+			role = ""
+		}
+		sid := strings.TrimSpace(c.Query("sid"))
+		if len(sid) > 64 {
+			sid = sid[:64]
+		}
+		room, me, other, replaced, errCode := joinRoom(code, c, role, sid)
+		if errCode != "" {
+			_ = c.WriteJSON(map[string]interface{}{"t": "error", "error": errCode})
 			c.Close()
 			return
+		}
+		if replaced != nil {
+			replaced.conn.Close() // own stale socket from before refresh/drop
 		}
 		fmt.Println("[signal] join", code, me.role)
 		peers := 1

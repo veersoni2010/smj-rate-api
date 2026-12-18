@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SMJ File Transfer — श्री मोहन ज्वैलर्स</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 <style>
 :root{--maroon:#5c0a14;--maroon2:#7a1220;--gold:#d4af37;--gold2:#f3d97b;--cream:#fdf6e3;--ink:#2b1608}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,"Noto Sans Devanagari",sans-serif;background:linear-gradient(160deg,var(--maroon),#2a0409);color:var(--ink);min-height:100vh}
@@ -46,6 +47,11 @@ footer{text-align:center;color:#e8d9ae;font-size:12px;padding:0 16px 26px;line-h
   <h2>📤 फ़ाइल भेजनी है? (Send)</h2>
   <input type="text" id="joinCode" maxlength="6" placeholder="कोड डालो" autocomplete="off">
   <button class="alt" id="btnJoin">जोड़ो (Connect)</button>
+  <button id="btnScan" style="margin-top:10px">📷 QR Scan करो — अपने आप जुड़ेगा</button>
+  <div id="scanBox" class="hidden" style="margin-top:10px">
+    <video id="scanVideo" playsinline style="width:100%;border-radius:12px;background:#000"></video>
+    <button class="alt" id="btnScanStop" style="margin-top:8px">Camera बंद करो</button>
+  </div>
 </section>
 
 <section class="card hidden" id="sendCard">
@@ -72,26 +78,31 @@ const CHUNK=64*1024, HIGH=4*1024*1024;
 // data channel se jata hai — server par kuch save nahi hota.
 const SIGNAL="wss://smj-rate-api.onrender.com/signal?room=";
 const ICE={iceServers:[{urls:"stun:stun.l.google.com:19302"},{urls:"stun:stun1.l.google.com:19302"}]};
-let ws=null, pc=null, dc=null, isHost=false, joined=false;
+let ws=null, pc=null, dc=null, isHost=false, joined=false, myCode=null, fatal=false, hostTries=0, guestTries=0, gen=0;
+const sid=Math.random().toString(36).slice(2)+Date.now().toString(36);
 const incoming=new Map(); const acks=new Map();
 const fmt=n=>n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":n<1073741824?(n/1048576).toFixed(1)+" MB":(n/1073741824).toFixed(2)+" GB";
 const setStatus=t=>$("status").textContent=t;
-function makeCode(){const A="ABCDEFGHJKMNPQRSTUVWXYZ23456789";let s="";for(let i=0;i<6;i++)s+=A[Math.floor(Math.random()*A.length)];return s;}
+function makeCode(){const A="ABCDEFGHJKMNPQRSTUVWXYZ23456789";const b=new Uint8Array(6);crypto.getRandomValues(b);let s="";for(let i=0;i<6;i++)s+=A[b[i]%A.length];return s;}
+function closeOld(){gen++;if(ws){ws.onclose=null;ws.onmessage=null;try{ws.close();}catch(_){}}ws=null;if(pc){try{pc.close();}catch(_){}}pc=null;dc=null;joined=false;fatal=false;}
 const dcOpen=()=>dc&&dc.readyState==="open";
 function dcSend(o){dc.send(JSON.stringify(o));}
 
 function connectSignal(code,attempt){
   attempt=attempt||0;
-  ws=new WebSocket(SIGNAL+code);
+  const myGen=gen;
+  ws=new WebSocket(SIGNAL+code+"&role="+(isHost?"host":"guest")+"&sid="+sid);
   ws.onmessage=async e=>{
+    if(myGen!==gen)return;
     let m; try{m=JSON.parse(e.data);}catch(_){return;}
     if(m.t==="joined"){
-      joined=true;
+      joined=true; myCode=code;
       if(isHost){
         $("hostBox").classList.remove("hidden"); $("roomCode").textContent=code;
         const url=location.origin+location.pathname+"#"+code;
         $("qr").innerHTML=""; new QRCode($("qr"),{text:url,width:190,height:190});
         setStatus("इंतज़ार है — भेजने वाला कोड डाले या QR scan करे");
+        if(m.peers===2)startPeer(true);
       }else setStatus("जोड़ रहा है…");
     }else if(m.t==="peer-joined"&&isHost){
       startPeer(true);
@@ -106,16 +117,27 @@ function connectSignal(code,attempt){
     }else if(m.t==="ice"&&pc){
       try{await pc.addIceCandidate(m.candidate);}catch(_){}
     }else if(m.t==="peer-left"){
-      if(!dcOpen())setStatus("❌ दूसरा डिवाइस हट गया — पेज refresh करो");
+      if(!dcOpen())setStatus("❌ दूसरा डिवाइस हट गया — नया कोड बनाकर फिर कोशिश करो");
     }else if(m.t==="error"){
-      setStatus(m.error==="room-full"?"❌ ये कोड पहले से इस्तेमाल में है — नया कोड बनाओ":"❌ गड़बड़ ("+m.error+") — पेज refresh करो");
+      fatal=true; // onclose wala retry loop band — yahi purani gadbad thi
+      if(isHost&&(m.error==="host-exists"||m.error==="room-full")&&hostTries<5){
+        hostTries++; setStatus("कोड टकरा गया — नया कोड बना रहा है…");
+        closeOld(); isHost=true; connectSignal(makeCode());
+      }else if(!isHost&&m.error==="no-host"&&guestTries<6){
+        guestTries++; setStatus("लेने वाला अभी तैयार नहीं — इंतज़ार करो ("+guestTries+")");
+        setTimeout(()=>{if(myGen===gen){closeOld();isHost=false;connectSignal(code);}},3000);
+      }else if(m.error==="no-host"){
+        setStatus("❌ ये कोड नहीं मिला — लेने वाले से नया कोड बनवाओ, फिर QR scan करो");
+      }else if(m.error==="room-full"){
+        setStatus("❌ ये कोड पहले से इस्तेमाल में है — लेने वाले से नया कोड बनवाओ");
+      }else setStatus("❌ गड़बड़ ("+m.error+") — नया कोड बनाकर कोशिश करो");
     }
   };
   ws.onclose=()=>{
-    // Render Free soya ho to jagane me ~1 min lagta hai — retry karo.
+    if(myGen!==gen||fatal)return;
     if(!joined&&attempt<18){
       setStatus("Server जाग रहा है… इंतज़ार करो ("+(attempt+1)+")");
-      setTimeout(()=>connectSignal(code,attempt+1),5000);
+      setTimeout(()=>{if(myGen===gen)connectSignal(code,attempt+1);},5000);
     }
   };
   ws.onerror=()=>{try{ws.close();}catch(_){}};
@@ -158,17 +180,63 @@ function wireDc(){
 }
 
 $("btnHost").onclick=()=>{
-  isHost=true; joined=false;
+  closeOld(); isHost=true; hostTries=0;
   setStatus("कोड बन रहा है…");
   connectSignal(makeCode());
 };
+function joinWith(code){
+  if(isHost&&myCode===code){setStatus("ये तुम्हारा अपना कोड है — दूसरे फ़ोन से scan/डालो");return;}
+  closeOld(); isHost=false; guestTries=0; setStatus("जोड़ रहा है…");
+  connectSignal(code);
+}
 $("btnJoin").onclick=()=>{
   const code=$("joinCode").value.trim().toUpperCase();
   if(code.length!==6){setStatus("6 अक्षर का कोड डालो");return;}
-  isHost=false; joined=false; setStatus("जोड़ रहा है…");
-  connectSignal(code);
+  joinWith(code);
 };
-if(location.hash.length===7){$("joinCode").value=location.hash.slice(1).toUpperCase();}
+if(location.hash.length===7){
+  const c=location.hash.slice(1).toUpperCase();
+  $("joinCode").value=c; joinWith(c); // QR scan se khula — apne aap jodo
+}
+// ---- QR scan (camera) ----
+let scanStream=null, scanTimer=null;
+function parseScanned(text){
+  if(!text)return null;
+  const m=text.match(/#([A-Za-z0-9]{6})\b/)||text.match(/room=([A-Za-z0-9]{6})\b/)||text.trim().match(/^([A-Za-z0-9]{6})$/);
+  return m?m[1].toUpperCase():null;
+}
+function stopScan(){
+  if(scanTimer){clearInterval(scanTimer);scanTimer=null;}
+  if(scanStream){scanStream.getTracks().forEach(t=>t.stop());scanStream=null;}
+  $("scanBox").classList.add("hidden");
+}
+$("btnScanStop").onclick=stopScan;
+$("btnScan").onclick=async()=>{
+  try{
+    scanStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}});
+  }catch(_){setStatus("❌ Camera नहीं खुला — permission दो या कोड डालो");return;}
+  $("scanBox").classList.remove("hidden");
+  const v=$("scanVideo"); v.srcObject=scanStream; await v.play();
+  setStatus("QR camera के सामने रखो…");
+  const canvas=document.createElement("canvas"), ctx=canvas.getContext("2d",{willReadFrequently:true});
+  const detector=("BarcodeDetector" in window)?new BarcodeDetector({formats:["qr_code"]}):null;
+  scanTimer=setInterval(async()=>{
+    if(v.readyState<2)return;
+    let text=null;
+    try{
+      if(detector){const r=await detector.detect(v); if(r.length)text=r[0].rawValue;}
+      else if(window.jsQR){
+        canvas.width=v.videoWidth; canvas.height=v.videoHeight;
+        ctx.drawImage(v,0,0);
+        const img=ctx.getImageData(0,0,canvas.width,canvas.height);
+        const r=jsQR(img.data,img.width,img.height);
+        if(r)text=r.data;
+      }
+    }catch(_){}
+    const code=parseScanned(text);
+    if(code){stopScan(); $("joinCode").value=code; setStatus("QR मिल गया — जोड़ रहा है…"); joinWith(code);}
+  },350);
+};
 
 // ---- Bhejna (chunked, backpressure ke saath) ----
 $("drop").onclick=()=>$("fileInput").click();
