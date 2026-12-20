@@ -52,9 +52,14 @@ func isMiroPath(p string) bool {
 func startFront(port string) {
 	miro := proxyTo("http://127.0.0.1:3001")
 	rate := proxyTo("http://127.0.0.1:3002")
+	connectAPI := connectAPIHandler()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		if strings.HasPrefix(p, "/connect-api/") {
+			connectAPI.ServeHTTP(w, r)
+			return
+		}
 		if p == "/connect" {
 			http.Redirect(w, r, "/newcall", http.StatusFound)
 			return
