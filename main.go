@@ -535,6 +535,7 @@ func main() {
 	if port == "" {
 		port = "3000"
 	}
-	fmt.Println("SMJ Fiber API on :" + port)
-	app.Listen(":" + port)
+	go startFront(port)
+	fmt.Println("SMJ Fiber API on 127.0.0.1:3002")
+	app.Listen("127.0.0.1:3002")
 }
