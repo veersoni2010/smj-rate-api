@@ -545,6 +545,13 @@ type fcmSender struct {
 
 func newFCMSender() *fcmSender {
 	raw := os.Getenv("CONNECT_FCM_SA_JSON")
+	if raw == "" {
+		if f := os.Getenv("CONNECT_FCM_SA_FILE"); f != "" {
+			if b, err := os.ReadFile(f); err == nil {
+				raw = string(b)
+			}
+		}
+	}
 	project := os.Getenv("CONNECT_FCM_PROJECT")
 	if raw == "" {
 		return nil
