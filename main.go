@@ -464,6 +464,12 @@ var createHTML []byte
 //go:embed tv.html
 var tvHTML []byte
 
+//go:embed delete-account.html
+var deleteAccountHTML []byte
+
+//go:embed delete-data.html
+var deleteDataHTML []byte
+
 
 func main() {
 	app := fiber.New()
@@ -474,6 +480,10 @@ func main() {
 	})
 	app.Get("/create", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(createHTML) })
 	app.Get("/tv", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(tvHTML) })
+	app.Get("/smj-khatabahi/delete-account", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(deleteAccountHTML) })
+	app.Get("/smj-khatabahi/delete-account/", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(deleteAccountHTML) })
+	app.Get("/smj-khatabahi/delete-data", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(deleteDataHTML) })
+	app.Get("/smj-khatabahi/delete-data/", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(deleteDataHTML) })
 	app.Get("/tts", ttsHandler)
 	app.Get("/health", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"ok": true}) })
 	prices := func(c *fiber.Ctx) error {
