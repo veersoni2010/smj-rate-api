@@ -4,7 +4,7 @@ FROM golang:1.23-alpine AS gobuild
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
-COPY *.go tv.html create.html ./
+COPY *.go tv.html create.html delete-account.html delete-data.html ./
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o smj-api .
 
 FROM node:22-alpine AS miro
