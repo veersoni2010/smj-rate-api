@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>श्री मोहन ज्वैलर्स — लाइव भाव</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'Noto Sans Devanagari',sans-serif;color:#fff;min-height:100vh;
+background:radial-gradient(ellipse at 50% 0%,#5a1220 0%,#3d0d16 55%,#260810 100%);
+display:flex;flex-direction:column;align-items:center;padding:18px 14px 28px}
+.frame{width:100%;max-width:980px;border:3px solid #d4af37;border-radius:22px;
+outline:1px solid rgba(212,175,55,.45);outline-offset:-9px;padding:26px 18px 22px;text-align:center}
+h1{font-size:clamp(30px,7vw,56px);font-weight:800;color:#ffd76e;line-height:1.15}
+.sub{color:#e6c896;font-weight:600;letter-spacing:.12em;margin-top:2px}
+.rule{width:58%;height:2px;background:linear-gradient(90deg,transparent,#d4af37,transparent);margin:14px auto 10px}
+h2{font-size:clamp(22px,5vw,38px);font-weight:800}
+.live{display:inline-flex;align-items:center;gap:8px;margin-top:8px;font-weight:700;color:#b9f6ca}
+.dot{width:12px;height:12px;border-radius:50%;background:#2ecc71;animation:pulse 1s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.cards{display:flex;gap:14px;width:100%;margin-top:20px;flex-wrap:wrap}
+.card{flex:1 1 240px;background:rgba(255,255,255,.055);border:2px solid #d4af37;border-radius:16px;
+padding:18px 8px 14px;transition:background .45s,border-color .45s}
+.card.flash-up{background:rgba(46,204,113,.30);border-color:#2ecc71}
+.card.flash-down{background:rgba(255,90,78,.30);border-color:#ff5a4e}
+.label{font-size:clamp(20px,4.5vw,32px);font-weight:800;color:#ffd76e}
+.price{font-size:clamp(34px,8vw,58px);font-weight:800;line-height:1.18;font-variant-numeric:tabular-nums}
+.unit{color:#e6c896}
+.chg{font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums}
+.up{color:#2ecc71}.down{color:#ff5a4e}.flat{color:#cbb98f}
+.meta{margin-top:20px;font-size:clamp(16px,3.6vw,24px);font-weight:600;color:#fff0c8}
+.when{margin-top:10px;color:#e8dcc8;font-variant-numeric:tabular-nums}
+.age{margin-top:4px;color:#c8b4a0;font-size:15px}
+.note{margin-top:12px;color:#ffd76e;font-weight:700}
+.note.err{color:#ffb3ab}
+.small{margin-top:8px;color:#aa968c;font-size:14px}
+</style>
+</head>
+<body>
+<div class="frame">
+  <h1>श्री मोहन ज्वैलर्स</h1>
+  <div class="sub">SMJ • करड़</div>
+  <div class="rule"></div>
+  <h2>लाइव आभूषण भाव</h2>
+  <div class="live"><span class="dot"></span> हर सेकंड ताज़ा हो रहा है</div>
+
+  <div class="cards">
+    <div class="card" id="card24">
+      <div class="label">सोना 24K</div>
+      <div class="price" id="p24">—</div>
+      <div class="unit">प्रति 10 ग्राम</div>
+      <div class="chg flat" id="c24">&nbsp;</div>
+    </div>
+    <div class="card" id="card22">
+      <div class="label">सोना 22K</div>
+      <div class="price" id="p22">—</div>
+      <div class="unit">प्रति 10 ग्राम</div>
+      <div class="chg flat" id="c22">&nbsp;</div>
+    </div>
+    <div class="card" id="cardsv">
+      <div class="label">चाँदी</div>
+      <div class="price" id="psv">—</div>
+      <div class="unit">प्रति किलो</div>
+      <div class="chg flat" id="csv">&nbsp;</div>
+    </div>
+  </div>
+
+  <div class="meta">घड़ाई 10% • पुराना सोना एक्सचेंज ₹500/ग्राम कम</div>
+  <div class="when" id="clock">—</div>
+  <div class="age" id="age">भाव लोड हो रहा है…</div>
+  <div class="note" id="note"></div>
+  <div class="small">भाव premium सहित दुकान के selling भाव हैं। नंबर तभी बदलता है जब बाज़ार का असली भाव बदलता है।<br>Source: अपनी SMJ भाव API (हर सेकंड page ताज़ा होता है; बाज़ार भाव अपने समय पर बदलता है)।</div>
+</div>
+
+<script>
+var APIS = [
+  'https://smj-rate-api.onrender.com/prices',
+  'https://smjgoldrate.netlify.app/.netlify/functions/prices'
+];
+var prev = {}, lastTs = null, lastOkAt = null, inFlight = false;
+var inr = function(n){ return '₹' + Math.round(n).toLocaleString('en-IN'); };
+
+function setPrice(id, cardId, value){
+  var el = document.getElementById(id), card = document.getElementById(cardId);
+  var rounded = Math.round(value);
+  if (prev[id] !== undefined && rounded !== prev[id]) {
+    card.classList.remove('flash-up','flash-down');
+    void card.offsetWidth;
+    card.classList.add(rounded > prev[id] ? 'flash-up' : 'flash-down');
+    setTimeout(function(){ card.classList.remove('flash-up','flash-down'); }, 900);
+  }
+  prev[id] = rounded;
+  el.textContent = inr(value);
+}
+function chgHtml(pct, base){
+  if (pct === null || pct === undefined || isNaN(pct)) return {html:'&nbsp;', cls:'chg flat'};
+  var diff = base * pct / 100;
+  var arrow = pct > 0.004 ? '▲' : (pct < -0.004 ? '▼' : '■');
+  var cls = pct > 0.004 ? 'chg up' : (pct < -0.004 ? 'chg down' : 'chg flat');
+  var sign = diff > 0 ? '+' : (diff < 0 ? '−' : '');
+  return {html: arrow + ' ' + sign + inr(Math.abs(diff)) + ' (' + Math.abs(pct).toFixed(2) + '%)', cls: cls};
+}
+function render(d){
+  var prem = d.premium || {};
+  var goldPremGm = (prem.gold != null ? prem.gold / 10 : 320);
+  var silverPremGm = (prem.silver != null ? prem.silver / 1000 : 3.35);
+  var jewPrem = (prem.jewellery != null ? prem.jewellery : 470);
+  var p24 = (d.gold_buy + goldPremGm) * 10;
+  var p22 = (d.gold_buy * 22 / 24 + jewPrem) * 10;
+  var psv = (d.silver_buy + silverPremGm) * 1000;
+  setPrice('p24','card24',p24);
+  setPrice('p22','card22',p22);
+  setPrice('psv','cardsv',psv);
+  [['c24',chgHtml(d.gold_chg,p24)],['c22',chgHtml(d.gold_chg,p22)],['csv',chgHtml(d.silver_chg,psv)]]
+    .forEach(function(pair){
+      var el = document.getElementById(pair[0]);
+      el.innerHTML = pair[1].html; el.className = pair[1].cls;
+    });
+  lastTs = d.ts || Date.now();
+  lastOkAt = Date.now();
+  document.getElementById('note').className = 'note';
+  marketNote();
+}
+function marketNote(){
+  var now = new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Kolkata'}));
+  var mins = now.getHours()*60 + now.getMinutes();
+  var open = now.getDay() >= 1 && now.getDay() <= 5 && mins >= 540 && mins <= 1410;
+  document.getElementById('note').textContent = open ? '' :
+    'बाज़ार/MCX बंद है — भाव अंतरराष्ट्रीय से बदल सकता है';
+}
+function fail(){
+  var note = document.getElementById('note');
+  note.className = 'note err';
+  note.textContent = lastOkAt
+    ? 'भाव ताज़ा नहीं हो पाया — आख़िरी भाव दिख रहा है, हर सेकंड फिर कोशिश हो रही है'
+    : 'भाव लोड नहीं हो पाया — internet check करो, हर सेकंड फिर कोशिश हो रही है';
+}
+function tryApi(i){
+  if (i >= APIS.length) { fail(); inFlight = false; return; }
+  fetch(APIS[i] + '?t=' + Date.now(), {cache:'no-store'})
+    .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function(d){
+      if (!d || !d.gold_buy) throw new Error('bad');
+      render(d); inFlight = false;
+    })
+    .catch(function(){ tryApi(i + 1); });
+}
+function load(){
+  if (inFlight) return;
+  inFlight = true;
+  tryApi(0);
+}
+var DAYS = ['रविवार','सोमवार','मंगलवार','बुधवार','गुरुवार','शुक्रवार','शनिवार'];
+var MONTHS = ['जनवरी','फ़रवरी','मार्च','अप्रैल','मई','जून','जुलाई','अगस्त','सितंबर','अक्टूबर','नवंबर','दिसंबर'];
+function tick(){
+  var now = new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Kolkata'}));
+  var h = now.getHours(), pad = function(n){ return (n < 10 ? '0' : '') + n; };
+  var ampm = h < 12 ? 'सुबह' : (h < 17 ? 'दोपहर' : (h < 20 ? 'शाम' : 'रात'));
+  var h12 = h % 12; if (h12 === 0) h12 = 12;
+  document.getElementById('clock').textContent =
+    DAYS[now.getDay()] + ', ' + now.getDate() + ' ' + MONTHS[now.getMonth()] + ' ' + now.getFullYear() +
+    ' • ' + ampm + ' ' + h12 + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
+  if (lastTs) {
+    var ageSec = Math.max(0, Math.round((Date.now() - lastTs) / 1000));
+    var t = new Date(lastTs).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour12:true});
+    document.getElementById('age').textContent =
+      'आख़िरी भाव: ' + t + ' (' + ageSec + ' सेकंड पहले का बाज़ार भाव)';
+  }
+}
+tick(); setInterval(tick, 1000);
+load(); setInterval(load, 1000);
+</script>
+</body>
+</html>
