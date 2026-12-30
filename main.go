@@ -16,6 +16,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
+	"github.com/gofiber/fiber/v2/middleware/adaptor"
 )
 
 // SMJ Gold Rate API — Fiber (Go) port of Netlify prices.js v8.
@@ -544,6 +545,9 @@ func main() {
 		mu.Unlock()
 		return c.JSON(fiber.Map{"ok": true})
 	})
+	StartMCXLive()
+	app.Get("/mcx-live", adaptor.HTTPHandlerFunc(MCXLiveHandler))
+	app.Get("/mcx", adaptor.HTTPHandlerFunc(MCXPageHandler))
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "3000"
