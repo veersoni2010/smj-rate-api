@@ -27,7 +27,7 @@ const (
 	troyOz       = 31.1035
 	goldFactor   = 1.1555
 	silverFactor = 1.1898
-	cacheTTL     = 5 * time.Minute
+	cacheTTL     = 30 * time.Second
 	staleMax     = 24 * time.Hour
 )
 
@@ -463,6 +463,8 @@ var createHTML []byte
 
 //go:embed tv.html
 var tvHTML []byte
+//go:embed live.html
+var liveHTML []byte
 
 //go:embed delete-account.html
 var deleteAccountHTML []byte
@@ -480,6 +482,7 @@ func main() {
 	})
 	app.Get("/create", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(createHTML) })
 	app.Get("/tv", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(tvHTML) })
+	app.Get("/live", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(liveHTML) })
 	app.Get("/smj-khatabahi/delete-account", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(deleteAccountHTML) })
 	app.Get("/smj-khatabahi/delete-account/", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(deleteAccountHTML) })
 	app.Get("/smj-khatabahi/delete-data", func(c *fiber.Ctx) error { c.Set("Content-Type", "text/html; charset=utf-8"); return c.Send(deleteDataHTML) })
